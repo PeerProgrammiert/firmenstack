@@ -1,30 +1,26 @@
-const input = document.getElementById('turnover');
-const range = document.getElementById('turnoverRange');
-const results = document.getElementById('terminalResults');
-
-const eur = new Intl.NumberFormat('de-DE',{style:'currency',currency:'EUR',maximumFractionDigits:2});
-
-function models(turnover){
-  const annual=turnover*12;
-  return [
-    {provider:'myPOS',plan:'One',cost:turnover*0.0129,detail:'1,29 % · 0 €/Monat',url:'https://www.mypos.com/de-de/pricing-and-fees'},
-    {provider:'SumUp',plan:'Standard',cost:turnover*0.0139,detail:'1,39 % · 0 €/Monat',url:'https://www.sumup.com/de-de/preise/'},
-    {provider:'SumUp',plan:'Zahlungen Plus',cost:turnover*0.0079+19,detail:'0,79 % + 19 €/Monat*',url:'https://www.sumup.com/de-de/preise/'},
-    {provider:'myPOS',plan:'Plus',cost:turnover*0.0089+19,detail:'0,89 % + 19 €/Monat',url:'https://www.mypos.com/de-de/pricing-and-fees'},
-    {provider:'myPOS',plan:'Pro',cost:turnover*0.0079+39,detail:'0,79 % + 39 €/Monat',url:'https://www.mypos.com/de-de/pricing-and-fees'},
-    {provider:'Flatpay',plan:annual>200000?'> 200k Jahresumsatz':'< 200k Jahresumsatz',cost:turnover*(annual>200000?0.0099:0.0139),detail:(annual>200000?'0,99 %':'1,39 %')+' · 0 € Terminal',url:'https://www.flatpay.com/de/preise'}
-  ].sort((a,b)=>a.cost-b.cost);
+import { rankPlans, formatEuro, formatPercent } from './pricing.js';
+import { recordEvent } from './analytics.js';
+const $ = id => document.getElementById(id);
+const turnover = $('turnover'), turnoverRange = $('turnoverRange'), eligible = $('eligibleCardShare'), eligibleLabel = $('eligibleCardShareLabel'), business = $('businessType'), feePreference = $('feePreference'), results = $('terminalResults'), form = $('calculatorForm');
+const params = new URLSearchParams(location.search);
+if (['gastronomie','friseur','einzelhandel','hoher-umsatz'].includes(params.get('businessType'))) business.value = params.get('businessType');
+if (business.value === 'hoher-umsatz' && Number(turnover.value) < 20000) { turnover.value='20000'; turnoverRange.value='20000'; }
+const providerUrls = {SumUp:'https://www.sumup.com/de-de/preise/',Flatpay:'https://www.flatpay.com/de/preise',myPOS:'https://www.mypos.com/de-de/pricing-and-fees'};
+let started=false;
+function markStarted(){ if(!started){ started=true; recordEvent('calculator_started',{businessType:business.value || 'allgemein',page:'kartenterminal'}); } }
+function syncTurnover(source,target){ target.value=source.value; markStarted(); }
+turnover.addEventListener('input',()=>syncTurnover(turnover,turnoverRange));
+turnoverRange.addEventListener('input',()=>syncTurnover(turnoverRange,turnover));
+eligible.addEventListener('input',()=>{eligibleLabel.textContent=`${eligible.value} %`;markStarted();});
+business.addEventListener('change',markStarted); feePreference.addEventListener('change',markStarted);
+function preferenceNote(plan){ if(feePreference.value==='avoid' && plan.monthlyFee>0) return 'Hat eine fixe Monatsgebühr.'; if(feePreference.value==='okay' && plan.monthlyFee>0) return 'Fixe Gebühr, dafür niedrigere Kartenrate möglich.'; return ''; }
+function render(recordCompletion=false){
+  const monthlyTurnover=Math.max(1,Number(turnover.value)||0), eligibleCardShare=Number(eligible.value)/100;
+  const ranked=rankPlans({monthlyTurnover,eligibleCardShare});
+  results.innerHTML=ranked.map((r,i)=>`<article class="result-card ${i===0?'best-cost':''}"><div class="result-top"><div><span class="rank">${i+1}</span><h3>${r.plan.provider} · ${r.plan.name}</h3></div><div class="cost"><strong>${formatEuro(r.monthlyCost)}</strong><span>/ Monat</span></div></div><div class="result-meta"><span>effektiv ${formatPercent(r.effectiveRate)}</span><span>${formatEuro(r.monthlyFee)} Grundgebühr</span></div>${i===0?'<p class="cost-badge">Niedrigster modellierter Kostenwert für deine Eingaben</p>':''}<p>${r.plan.note}</p>${r.turnoverDependent?'<p class="warning">Hoher Umsatz: Flatpay bezeichnet die Konditionen zugleich als umsatzabhängig/individuell. Vor Abschluss Angebot prüfen.</p>':''}${preferenceNote(r.plan)?`<p class="preference-note">${preferenceNote(r.plan)}</p>`:''}<a class="text-link provider-link" data-provider="${r.plan.provider.toLowerCase()}" href="${providerUrls[r.plan.provider]}" target="_blank" rel="nofollow noopener">Tarif beim Anbieter prüfen →</a></article>`).join('');
+  results.querySelectorAll('.provider-link').forEach(a=>a.addEventListener('click',()=>recordEvent('provider_cta_clicked',{provider:a.dataset.provider,businessType:business.value || 'allgemein',page:'calculator'})));
+  if(recordCompletion) recordEvent('calculator_completed',{businessType:business.value || 'allgemein',page:'calculator'});
 }
-
-function render(){
-  let v=Math.max(500,Math.min(30000,Number(input.value)||500));
-  input.value=v; range.value=v;
-  const ms=models(v); const best=ms[0];
-  results.innerHTML=`
-    <div class="calc-summary"><div><span>Günstigste Rechenoption</span><strong>${best.provider} ${best.plan}</strong></div><div class="big-cost">${eur.format(best.cost)}<small>/Monat</small></div></div>
-    <div class="calc-list">${ms.slice(0,5).map((m,i)=>`<a href="${m.url}" target="_blank" rel="nofollow sponsored" class="calc-row ${i===0?'winner':''}"><div><b>${i+1}. ${m.provider} ${m.plan}</b><span>${m.detail}</span></div><strong>${eur.format(m.cost)}</strong></a>`).join('')}</div>
-    <p class="calc-note">* SumUp Zahlungen Plus: 0,79 % gilt laut Anbieter für inländische EC- und Kreditkarten. Premium-, internationale und bestimmte Firmenkarten können anders berechnet werden. Hardwarekosten sind nicht in den Monatswerten enthalten.</p>`;
-}
-input.addEventListener('input',()=>{range.value=input.value;render();});
-range.addEventListener('input',()=>{input.value=range.value;render();});
-render();
+form.addEventListener('submit',e=>{e.preventDefault();markStarted();render(true);results.scrollIntoView({behavior:'smooth',block:'start'});});
+document.querySelectorAll('[data-provider]').forEach(a=>a.addEventListener('click',()=>recordEvent('provider_cta_clicked',{provider:a.dataset.provider,businessType:business.value || 'allgemein',page:'provider-summary'})));
+eligibleLabel.textContent=`${eligible.value} %`; render(false);
